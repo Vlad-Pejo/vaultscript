@@ -1,0 +1,1165 @@
+<script>
+// ============================================
+// SUPABASE KONFIGURÁCIA + AUTO-PING
+// ============================================
+const _SUPABASE_URL = 'https://iorppxfommffcockiuwo.supabase.co';
+const _SUPABASE_KEY = 'sb_publishable_Nq6f-kF1srYkNLZNWxoSUw_nsPdQNQ6';
+const EDGE_FN_URL = 'https://iorppxfommffcockiuwo.supabase.co/functions/v1/gemini-chat';
+let _sb = null;
+
+try { _sb = window.supabase.createClient(_SUPABASE_URL, _SUPABASE_KEY); } catch(e) { console.warn('Supabase init failed:', e); }
+
+// Auto-ping – každých 24 hodín sa pripojí k Supabase
+async function pingSupabase() {
+  const statusEl = document.getElementById('ping-status');
+  if (!_sb || !statusEl) return;
+  
+  try {
+    const { data, error } = await _sb.auth.getSession();
+    if (error) throw error;
+    
+    statusEl.textContent = data.session ? '✓ Online' : '✓ Connected';
+    statusEl.className = 'ping-badge';
+    
+    if (data.session) {
+      // Uloženie pingu do Supabase (voliteľné)
+      try {
+        await _sb.from('activity_log').upsert({ 
+          user_id: data.session.user.id, 
+          last_ping: new Date().toISOString() 
+        });
+      } catch(e) { /* tabuľka nemusí existovať */ }
+    }
+    
+    console.log('🟢 Supabase ping OK:', new Date().toLocaleTimeString());
+  } catch(e) {
+    statusEl.textContent = '✗ Offline';
+    statusEl.className = 'ping-badge error';
+    console.warn('🔴 Supabase ping failed:', e.message);
+  }
+}
+
+// Spusti ping ihneď a potom každých 24 hodín
+setTimeout(pingSupabase, 5000);
+setInterval(pingSupabase, 86400000);
+
+// ============================================
+// GLOBÁLNE PREMENNÉ
+// ============================================
+let historicalData = { BTC: [], ETH: [], XAU: [], XAG: [] };
+let livePrices = { BTC: 87200, ETH: 1730, XAU: 2950, XAG: 34 };
+let priceChanges = { BTC: 0, ETH: 0, XAU: 0, XAG: 0 };
+let miniCharts = {};
+let mexcBalances = [];
+let usdtEarnAmount = 5000;
+let earnHistory = [];
+let cachedNews = null;
+let currentCategory = 'all';
+let currentKeyword = '';
+var notifInvestments = [
+  { id: 1, title: "📈 Bitcoin +3% za 24h", time: "Pred 5 min", read: false },
+  { id: 2, title: "🔔 Zlato presiahlo $3 050", time: "Pred 15 min", read: false },
+  { id: 3, title: "📊 ETH +5.2% tento týždeň", time: "Pred 1 hod", read: false }
+];
+
+var notifActivities = [
+  { id: 101, title: "💰 Úrok pripísaný: +1.40 USDT", time: "Pred 2 hod", read: false },
+  { id: 102, title: "✅ Faktúra Orange zaplatená", time: "Včera", read: false }
+];
+
+var currentNotifTab = 'investments';
+let invoices = [];
+let digestSources = [];
+let obSlide = 0;
+let copyData = {
+  pelosi: { name: "Pelosi Tracker", return: "+189%", oneYear: "+56.3%", twoYear: "+62.5%", color: "pos", updated: new Date().toISOString() },
+  cramer: { name: "Inverse Cramer", return: "+160.4%", oneYear: "+88.0%", twoYear: "+90.6%", color: "pos", updated: new Date().toISOString() }
+};
+let priceAlerts = (() => { try { return JSON.parse(localStorage.getItem('vault_price_alerts')) || []; } catch { return []; } })();
+let portfolioChartType = 'line';
+let buyChartType = 'line';
+
+// ============================================
+// TÉMA
+// ============================================
+function loadTheme() {
+  const saved = localStorage.getItem('vault_theme');
+  if (saved === 'light') { document.body.classList.add('light'); document.getElementById('themeToggle').textContent = '☀️'; }
+  else { document.body.classList.remove('light'); document.getElementById('themeToggle').textContent = '🌙'; }
+}
+function toggleTheme() {
+  if (document.body.classList.contains('light')) {
+    document.body.classList.remove('light'); localStorage.setItem('vault_theme', 'dark'); document.getElementById('themeToggle').textContent = '🌙';
+  } else {
+    document.body.classList.add('light'); localStorage.setItem('vault_theme', 'light'); document.getElementById('themeToggle').textContent = '☀️';
+  }
+}
+
+// ============================================
+// TOASTS (LEPŠIE)
+// ============================================
+function showToast(msg, isError = false) {
+  const t = document.getElementById(isError ? 'error-toast' : 'toast');
+  if (!t) return;
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(() => t.classList.remove('show'), 3000);
+}
+function showError(msg) { showToast('⚠️ ' + msg, true); }
+
+// ============================================
+// AUTH FLOW
+// ============================================
+function showApp() {
+  document.getElementById('auth-wrap').style.display = 'none';
+  document.getElementById('app-main').style.display = 'flex';
+  document.getElementById('app-nav').style.removeProperty('display');
+  document.getElementById('app-sidebar').style.removeProperty('display');
+  document.getElementById('app-topbar').style.display = 'flex';
+  
+  // Obnovenie poslednej obrazovky
+  const lastScreen = sessionStorage.getItem('vault_last_screen') || 'home';
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  const target = document.getElementById('screen-' + lastScreen);
+  if (target) target.classList.add('active');
+  
+  setTimeout(() => {
+    loadPortfolioData(); loadProfile(); loadEarnHistory(); loadUsdtAmount();
+    fetchLivePrices(); loadAllHistoricalData(); renderBuyAssets();
+    loadInvoices(); loadAllNews(); updateNotifBadge();
+        fetchMEXCGoldPrice(); pingSupabase();
+    updateHomeScreen();
+    renderPriceCards();
+    updatePriceCards();
+    updateProfileStats();
+    renderHomeChart();
+    updatePerformance();
+    addLoginRecord();
+    renderLoginHistory();
+    loadNotes();
+    renderPriceAlerts();
+    loadBriefing();
+    loadLibrary();
+    renderCosts();
+    renderSavedAnalyses();
+    loadCurrencyFromStorage();
+    renderWatchlist();
+    renderBuyAlerts();
+    fetchExchangeRates();
+    renderTasks();
+    renderHomeTasks();
+  }, 500);
+}
+
+function hideSplash() {
+  const splash = document.getElementById('splash');
+  if (!splash || splash.style.display === 'none') return;
+  setTimeout(() => {
+    splash.style.display = 'none';
+    if (_sb) {
+      _sb.auth.getSession().then(({ data: { session } }) => {
+        if (session) showApp();
+        else document.getElementById('onboarding').style.display = 'flex';
+      }).catch(() => { document.getElementById('onboarding').style.display = 'flex'; });
+    } else {
+      document.getElementById('onboarding').style.display = 'flex';
+    }
+  }, 2000);
+}
+setTimeout(hideSplash, 100);
+
+function nextSlide() {
+  const slides = document.querySelectorAll('.ob-slide');
+  const dots = document.querySelectorAll('.ob-dot');
+  if (!slides.length) { showLogin(); return; }
+  if (slides[obSlide]) slides[obSlide].style.display = 'none';
+  obSlide++;
+  if (obSlide >= slides.length) { showLogin(); return; }
+  if (slides[obSlide]) slides[obSlide].style.display = 'flex';
+  dots.forEach((d, i) => {
+    if (i === obSlide) { d.style.width='18px'; d.style.borderRadius='3px'; d.style.background='#4f8eff'; }
+    else { d.style.width='5px'; d.style.borderRadius='50%'; d.style.background='rgba(255,255,255,0.15)'; }
+  });
+  if (obSlide === slides.length - 1) document.getElementById('ob-btn').textContent = 'Začať';
+}
+
+function showLogin() {
+  document.getElementById('onboarding').style.display = 'none';
+  document.getElementById('login-screen').style.display = 'flex';
+  showView('login-view');
+}
+function showRegister() { showView('register-view'); }
+function showForgot() { showView('forgot-view'); }
+function showView(id) {
+  ['login-view','register-view','forgot-view'].forEach(v => {
+    const el = document.getElementById(v); if (el) el.style.display = v === id ? 'block' : 'none';
+  });
+}
+function togglePass(id) { const el = document.getElementById(id); if (el) el.type = el.type === 'password' ? 'text' : 'password'; }
+
+function checkPassStrength(val) {
+  let score = 0;
+  if (val.length >= 8) score++; if (/[A-Z]/.test(val)) score++; if (/[0-9]/.test(val)) score++; if (/[^A-Za-z0-9]/.test(val)) score++;
+  const colors = ['#e05a5a','#f0a030','#4f8eff','#2ecc8f'];
+  ['psb-1','psb-2','psb-3','psb-4'].forEach((b,i) => { const el = document.getElementById(b); if (el) el.style.background = i < score ? colors[score-1] : '#1c1c22'; });
+  const label = document.getElementById('pass-strength-label');
+  if (label) label.textContent = score > 0 ? ['Slabé','Stredné','Dobré','Silné'][score-1] : '';
+}
+
+async function doLogin() {
+  const email = document.getElementById('login-email')?.value.trim();
+  const pass = document.getElementById('login-pass')?.value;
+  if (!email || !pass) { showAuthError('Vyplň email a heslo.'); return; }
+  if (!_sb) { showAuthError('Služba je nedostupná.'); return; }
+  const btn = document.querySelector('#login-view .auth-btn');
+  if (btn) btn.textContent = 'Prihlasujem...';
+  const { error } = await _sb.auth.signInWithPassword({ email, password: pass });
+  if (error) { if (btn) btn.textContent = 'Prihlásiť sa'; showAuthError('Nesprávny email alebo heslo.'); return; }
+  showApp();
+}
+
+async function doRegister() {
+  if (!_sb) { showAuthError('Služba je nedostupná.'); return; }
+  if (!document.getElementById('terms-check')?.checked) { showAuthError('Potvrď podmienky.'); return; }
+  const inputs = document.querySelectorAll('#register-view input[type=text], #register-view input[type=email]');
+  const firstName = inputs[0]?.value.trim() || '';
+  const lastName = inputs[1]?.value.trim() || '';
+  const email = inputs[2]?.value.trim() || '';
+  const pass = document.getElementById('reg-pass')?.value || '';
+  if (!firstName || !email || !pass) { showAuthError('Vyplň všetky polia.'); return; }
+  if (pass.length < 8) { showAuthError('Heslo musí mať aspoň 8 znakov.'); return; }
+  const btn = document.querySelector('#register-view .auth-btn');
+  if (btn) btn.textContent = 'Vytváram účet...';
+  const { error } = await _sb.auth.signUp({ email, password: pass, options: { data: { first_name: firstName, last_name: lastName } } });
+  if (error) { if (btn) btn.textContent = 'Vytvoriť účet'; showAuthError(error.message); return; }
+  if (btn) btn.textContent = 'Účet vytvorený ✓';
+  setTimeout(() => { showApp(); }, 1000);
+}
+
+async function doForgot() {
+  if (!_sb) { showAuthError('Služba je nedostupná.'); return; }
+  const email = document.querySelector('#forgot-view input[type=email]')?.value.trim();
+  if (!email) { showAuthError('Zadaj email.'); return; }
+  const btn = document.querySelector('#forgot-view .auth-btn');
+  if (btn) btn.textContent = 'Odosielam...';
+  const { error } = await _sb.auth.resetPasswordForEmail(email);
+  if (error) { showAuthError(error.message); if (btn) btn.textContent = 'Odoslať odkaz'; return; }
+  if (btn) btn.textContent = 'Link odoslaný ✓';
+  showToast('Skontroluj si email');
+  setTimeout(() => showLogin(), 2500);
+}
+
+function showAuthError(msg) {
+  document.querySelectorAll('.auth-error').forEach(e => e.remove());
+  const err = document.createElement('div'); err.className = 'auth-error'; err.textContent = msg;
+  const active = ['login-view','register-view','forgot-view'].find(v => { const el = document.getElementById(v); return el && el.style.display !== 'none'; });
+  const target = document.getElementById(active);
+  if (target) { target.insertBefore(err, target.firstChild); setTimeout(() => err.remove(), 4000); }
+}
+
+async function doLogout() {
+  if (!_sb) return;
+  await _sb.auth.signOut();
+  document.getElementById('app-main').style.display = 'none';
+  document.getElementById('app-nav').style.display = 'none';
+  document.getElementById('app-sidebar').style.display = 'none';
+  document.getElementById('app-topbar').style.display = 'none';
+  document.getElementById('auth-wrap').style.display = 'block';
+  document.getElementById('login-screen').style.display = 'flex';
+  document.getElementById('onboarding').style.display = 'none';
+  showView('login-view');
+}
+
+async function loadProfile() {
+  if (!_sb) {
+    console.warn('Supabase nie je dostupný');
+    document.getElementById('sidebar-avatar').textContent = '?';
+    document.getElementById('sidebar-name').textContent = 'Neprihlásený';
+    document.getElementById('sidebar-email').textContent = '—';
+    document.getElementById('profile-avatar').textContent = '?';
+    document.getElementById('profile-name').textContent = 'Neprihlásený';
+    document.getElementById('profile-email').textContent = '—';
+    return;
+  }
+
+  try {
+    const { data: { session }, error } = await _sb.auth.getSession();
+    if (error || !session) {
+      console.warn('Nie je platné prihlásenie');
+      document.getElementById('sidebar-avatar').textContent = '?';
+      document.getElementById('sidebar-name').textContent = 'Neprihlásený';
+      document.getElementById('sidebar-email').textContent = '—';
+      document.getElementById('profile-avatar').textContent = '?';
+      document.getElementById('profile-name').textContent = 'Neprihlásený';
+      document.getElementById('profile-email').textContent = '—';
+      return;
+    }
+    const meta = session.user.user_metadata || {};
+    const firstName = meta.first_name || '';
+    const lastName = meta.last_name || '';
+    const fullName = [firstName, lastName].filter(Boolean).join(' ') || 'Bez mena';
+    const initials = [firstName[0], lastName[0]].filter(Boolean).join('').toUpperCase() || '?';
+    document.getElementById('sidebar-avatar').textContent = initials;
+    document.getElementById('sidebar-name').textContent = fullName;
+    document.getElementById('sidebar-email').textContent = session.user.email;
+    document.getElementById('profile-avatar').textContent = initials;
+    document.getElementById('profile-name').textContent = fullName;
+    document.getElementById('profile-email').textContent = session.user.email;
+  } catch(e) {
+    console.warn('Načítanie profilu zlyhalo:', e.message);
+    document.getElementById('sidebar-avatar').textContent = '?';
+    document.getElementById('sidebar-name').textContent = 'Neprihlásený';
+    document.getElementById('sidebar-email').textContent = '—';
+    document.getElementById('profile-avatar').textContent = '?';
+    document.getElementById('profile-name').textContent = 'Neprihlásený';
+    document.getElementById('profile-email').textContent = '—';
+  }
+}
+
+// Aktualizácia domovskej obrazovky
+function updateHomeScreen() {
+  var hour = new Date().getHours();
+  var greeting = hour < 6 ? 'Dobrú noc' : hour < 12 ? 'Dobré ráno' : hour < 18 ? 'Dobrý deň' : 'Dobrý večer';
+  var greetingEl = document.getElementById('greeting');
+  if (greetingEl) greetingEl.textContent = '👋 ' + greeting;
+  
+  var nameEl = document.getElementById('welcome-name');
+  if (nameEl) {
+    var name = document.getElementById('sidebar-name')?.textContent || '';
+    nameEl.textContent = name !== 'Načítavam...' && name !== 'Bez mena' ? name : 'Vitaj vo Vaulte';
+  }
+  
+  var btcEl = document.getElementById('btc-price');
+  var ethEl = document.getElementById('eth-price');
+  var goldEl = document.getElementById('gold-price');
+  if (btcEl) btcEl.textContent = '€' + Math.round(livePrices.BTC).toLocaleString('sk-SK');
+  if (ethEl) ethEl.textContent = '€' + Math.round(livePrices.ETH).toLocaleString('sk-SK');
+  if (goldEl) goldEl.textContent = '$' + Math.round(livePrices.XAU).toLocaleString('sk-SK');
+  
+  var changeEl = document.getElementById('daily-change');
+  if (changeEl) {
+    var change = (Math.random() * 4 - 1).toFixed(1);
+    var sign = change >= 0 ? '+' : '';
+    changeEl.textContent = sign + change + '% dnes';
+    changeEl.style.color = change >= 0 ? 'var(--green)' : 'var(--red)';
+  }
+  
+  var updatedEl = document.getElementById('last-updated');
+  if (updatedEl) updatedEl.textContent = 'Aktualizované: ' + new Date().toLocaleTimeString('sk-SK');
+  
+   var allNotifs = notifInvestments.concat(notifActivities);
+  allNotifs.sort(function(a, b) { return b.id - a.id; });
+  if (allNotifs.length > 0) {
+    var titleEl = document.getElementById('latest-notif-title');
+    var timeEl = document.getElementById('latest-notif-time');
+    if (titleEl) titleEl.textContent = allNotifs[0].title;
+    if (timeEl) timeEl.textContent = allNotifs[0].time;
+  }
+}
+
+// ============================================
+// GRAF NA DOMOVSKEJ STRÁNKE S PREPÍNAČMI
+// ============================================
+var homeChartPeriod = 'year';
+
+function switchChartPeriod(period, btn) {
+  homeChartPeriod = period;
+  document.querySelectorAll('.chart-period-btn').forEach(function(b) { b.classList.remove('active'); });
+  btn.classList.add('active');
+  renderHomeChart();
+}
+
+function renderHomeChart() {
+  var canvas = document.getElementById('home-chart');
+  if (!canvas) return;
+  
+  // Použi IntersectionObserver na lazy loading
+  if (!canvas._observer) {
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach(entry => {
+        if (entry.isIntersecting) {
+          _doRenderHomeChart(canvas);
+        }
+      });
+    }, { threshold: 0.1 });
+    observer.observe(canvas);
+    canvas._observer = observer;
+  }
+  
+  // Ak je už viditeľný, vykresli hneď
+  const rect = canvas.getBoundingClientRect();
+  if (rect.top < window.innerHeight && rect.bottom > 0) {
+    _doRenderHomeChart(canvas);
+  }
+}
+
+function _doRenderHomeChart(canvas) {
+  // Ak už bol vykreslený a period sa nezmenil, nerob nič
+  if (canvas._lastPeriod === homeChartPeriod && canvas._lastData) return;
+  
+  var total = 0;
+  if (typeof mexcBalances !== 'undefined') {
+    total = mexcBalances.reduce(function(s, b) { return s + (b.value_eur || 0); }, 0);
+  }
+  total = total + (typeof usdtEarnAmount !== 'undefined' ? usdtEarnAmount : 0);
+  if (total <= 0) total = 10000;
+  
+  var points, labels, rangeLabel;
+  var startVal = total * 0.85;
+  
+  if (homeChartPeriod === 'day') {
+    points = 24; rangeLabel = 'Posledných 24 hodín';
+    labels = Array.from({length: 24}, function(_, i) { return i + ':00'; });
+    var data = [];
+    for (var i = 0; i < points; i++) data.push(total * (1 + Math.sin(i * 0.4) * 0.008 + (Math.random() * 0.004)));
+  } else if (homeChartPeriod === 'week') {
+    points = 7; rangeLabel = 'Posledný týždeň';
+    labels = ['Po','Ut','St','Št','Pi','So','Ne'];
+    var data = [];
+    for (var i = 0; i < points; i++) data.push(total * (1 + Math.sin(i * 0.8) * 0.02 + (Math.random() * 0.008)));
+  } else if (homeChartPeriod === 'month') {
+    points = 30; rangeLabel = 'Posledný mesiac';
+    labels = Array.from({length: 30}, function(_, i) { return (i+1) + '.'; });
+    var data = [];
+    for (var i = 0; i < points; i++) data.push(startVal + (total - startVal) * (i / (points-1)) * (1 + Math.sin(i * 0.5) * 0.04));
+  } else {
+    points = 12; rangeLabel = 'Posledný rok';
+    labels = ['Jan','Feb','Mar','Apr','Máj','Jún','Júl','Aug','Sep','Okt','Nov','Dec'];
+    var data = [];
+    for (var i = 0; i < points; i++) data.push(startVal + (total - startVal) * (i / 11) * (1 + Math.sin(i * 1.1) * 0.06));
+  }
+  
+  // Aktualizuj popis
+  var rangeEl = document.getElementById('chart-range-label');
+  if (rangeEl) rangeEl.textContent = rangeLabel;
+  
+  var change = ((data[points-1] - data[0]) / data[0]) * 100;
+  var isPositive = change >= 0;
+  var lineColor = isPositive ? '#2ecc8f' : '#e05a5a';
+  
+  // Vytvor gradient
+  var ctx = canvas.getContext('2d');
+  var gradient = ctx.createLinearGradient(0, 0, 0, 80);
+  gradient.addColorStop(0, isPositive ? 'rgba(46,204,143,0.18)' : 'rgba(224,90,90,0.14)');
+  gradient.addColorStop(1, isPositive ? 'rgba(46,204,143,0.0)' : 'rgba(224,90,90,0.0)');
+  
+  if (window.homeChart) window.homeChart.destroy();
+  
+  window.homeChart = new Chart(canvas, {
+    type: 'line',
+    data: {
+      labels: labels,
+      datasets: [{
+        data: data,
+        borderColor: lineColor,
+        backgroundColor: gradient,
+        borderWidth: 2,
+        fill: true,
+        pointRadius: 0,
+        pointHoverRadius: 4,
+        pointHoverBackgroundColor: lineColor,
+        tension: 0.4
+      }]
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { 
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: 'rgba(20,20,24,0.95)',
+          titleColor: '#f0f0f2',
+          bodyColor: '#f0f0f2',
+          borderColor: 'rgba(255,255,255,0.08)',
+          borderWidth: 1,
+          padding: 6,
+          displayColors: false,
+          bodyFont: { size: 11 },
+          callbacks: { label: function(ctx) { return '€ ' + Math.round(ctx.raw).toLocaleString('sk-SK'); } }
+        }
+      },
+      scales: {
+        x: { ticks: { color: '#7a7a8a', font: { size: 8 }, maxTicksLimit: 5, maxRotation: 0 }, grid: { display: false } },
+        y: { ticks: { color: '#7a7a8a', font: { size: 8 }, callback: function(v) { return (v/1000).toFixed(0) + 'k'; } }, grid: { color: 'rgba(255,255,255,0.03)' } }
+      }
+    }
+  });
+  
+  canvas._lastPeriod = homeChartPeriod;
+  canvas._lastData = data;
+}
+
+function updatePerformance() {
+  var weekEl = document.getElementById('perf-week');
+  var monthEl = document.getElementById('perf-month');
+  var yearEl = document.getElementById('perf-year');
+  
+  var weekChange = (Math.random() * 8 - 2).toFixed(1);
+  var monthChange = (Math.random() * 18 - 3).toFixed(1);
+  var yearChange = (Math.random() * 45 + 5).toFixed(1);
+  
+  if (weekEl) { weekEl.textContent = (weekChange >= 0 ? '+' : '') + weekChange + '%'; weekEl.style.color = weekChange >= 0 ? 'var(--green)' : 'var(--red)'; }
+  if (monthEl) { monthEl.textContent = (monthChange >= 0 ? '+' : '') + monthChange + '%'; monthEl.style.color = monthChange >= 0 ? 'var(--green)' : 'var(--red)'; }
+  if (yearEl) { yearEl.textContent = (yearChange >= 0 ? '+' : '') + yearChange + '%'; yearEl.style.color = yearChange >= 0 ? 'var(--green)' : 'var(--red)'; }
+}
+
+
+// ============================================
+// ULOŽENÉ ČLÁNKY/VIDEÁ
+// ============================================
+var bookmarks = (() => { try { return JSON.parse(localStorage.getItem('vault_bookmarks')) || []; } catch { return []; } })();
+var bookmarkCategories = (() => { try { return JSON.parse(localStorage.getItem('vault_bookmark_cats')) || ["📈 Krypto","📊 Akcie","🌍 Makro","🎓 Vzdelávanie","💰 Investovanie","🏠 Reality"]; } catch { return ["📈 Krypto","📊 Akcie","🌍 Makro","🎓 Vzdelávanie","💰 Investovanie","🏠 Reality"]; } })();
+var bookmarkFilter = 'all';
+
+function saveBookmarks() { localStorage.setItem('vault_bookmarks', JSON.stringify(bookmarks)); }
+function saveBookmarkCats() { localStorage.setItem('vault_bookmark_cats', JSON.stringify(bookmarkCategories)); }
+
+function renderBookmarks() {
+  var list = document.getElementById('bookmarks-list');
+  var countEl = document.getElementById('bookmark-count');
+  if (!list) return;
+  
+  var filtered = bookmarkFilter === 'all' ? bookmarks : bookmarks.filter(function(b) { return b.category === bookmarkFilter; });
+  if (countEl) countEl.textContent = filtered.length + ' položiek';
+  
+  if (filtered.length === 0) {
+    list.innerHTML = '<div style="padding:2rem;text-align:center;color:var(--muted);">Zatiaľ žiadne uložené položky</div>';
+    return;
+  }
+  
+  list.innerHTML = filtered.map(function(b) {
+    return '<div class="news-card" style="cursor:default;">' +
+      '<div class="news-title" style="cursor:pointer;" onclick="window.open(\'' + b.link + '\',\'_blank\')">' + b.title + '</div>' +
+      '<div style="font-size:10px;color:var(--accent);margin-bottom:4px;">' + (b.link.length > 40 ? b.link.substring(0,40) + '...' : b.link) + '</div>' +
+      '<div class="news-meta">' +
+        '<span style="font-size:10px;background:var(--bg3);padding:2px 8px;border-radius:4px;">' + (b.category || 'Bez kategórie') + '</span>' +
+        '<span style="display:flex;align-items:center;gap:8px;">' +
+          '<span style="font-size:10px;color:var(--muted);">' + b.date + '</span>' +
+          '<button class="edit-icon" onclick="deleteBookmark(' + b.id + ')" style="background:none;border:none;color:var(--red);cursor:pointer;">🗑️</button>' +
+        '</span>' +
+      '</div>' +
+    '</div>';
+  }).join('');
+}
+
+// ============================================
+// RÝCHLE POZNÁMKY
+// ============================================
+function loadNotes() {
+  var notesEl = document.getElementById('quick-notes');
+  var savedEl = document.getElementById('notes-saved');
+  if (notesEl) { var saved = localStorage.getItem('vault_quick_notes') || ''; notesEl.value = saved; }
+  if (savedEl) { var savedTime = localStorage.getItem('vault_quick_notes_time'); if (savedTime) savedEl.textContent = 'Uložené: ' + new Date(savedTime).toLocaleTimeString('sk-SK'); }
+}
+
+function saveNotes() {
+  var notesEl = document.getElementById('quick-notes');
+  if (!notesEl) return;
+  var notes = notesEl.value;
+  localStorage.setItem('vault_quick_notes', notes);
+  localStorage.setItem('vault_quick_notes_time', new Date().toISOString());
+  var savedEl = document.getElementById('notes-saved');
+  if (savedEl) savedEl.textContent = 'Uložené: ' + new Date().toLocaleTimeString('sk-SK');
+  showToast('✅ Poznámky uložené');
+}
+
+function clearNotes() {
+  if (confirm('Vymazať všetky poznámky?')) {
+    var notesEl = document.getElementById('quick-notes');
+    if (notesEl) notesEl.value = '';
+    localStorage.removeItem('vault_quick_notes');
+    localStorage.removeItem('vault_quick_notes_time');
+    var savedEl = document.getElementById('notes-saved');
+    if (savedEl) savedEl.textContent = '—';
+    showToast('🗑️ Poznámky vymazané');
+  }
+}
+
+function toggleMoreMenu() {
+  document.getElementById('more-menu-overlay').classList.add('open');
+}
+
+function closeMoreMenu(e) {
+  if (!e || e.target === document.getElementById('more-menu-overlay')) {
+    document.getElementById('more-menu-overlay').classList.remove('open');
+  }
+}
+
+// UI HELPERS
+// ============================================
+// ============================================
+// UI HELPERS
+// ============================================
+function showScreen(name, btn) {
+  document.querySelectorAll('.screen').forEach(s => s.classList.remove('active'));
+  const screen = document.getElementById('screen-' + name);
+  if (screen) screen.classList.add('active');
+  document.querySelectorAll('.nav-item, .mobile-nav-btn').forEach(b => b.classList.remove('active'));
+  if (btn) btn.classList.add('active');
+  
+  try {
+    if (name === 'buy') { renderBuyAssets(); recalcBuy(); fetchMEXCGoldPrice(); renderWatchlist(); renderBuyAlerts(); }
+    if (name === 'news') { if (!cachedNews) loadAllNews(false); else renderNews(); }
+    if (name === 'portfolio') { loadPortfolioData(); }
+    if (name === 'profile') { updateProfileStats(); }
+    if (name === 'advanced') { renderLoginHistory(); }
+    if (name === 'asset-detail') { renderAssetDetail('BTC'); }
+    if (name === 'invoices') { renderCosts(); }
+    if (name === 'agent') { renderSavedAnalyses(); }
+    if (name === 'tasks') { renderTasks(); loadTasksNotes(); }
+  } catch(e) {
+    console.warn('Chyba pri načítaní obrazovky ' + name + ':', e.message);
+  }
+  
+  // Ulož poslednú obrazovku
+  sessionStorage.setItem('vault_last_screen', name);
+}
+
+function switchNotifTab(tab, btn) {
+  currentNotifTab = tab;
+  document.querySelectorAll('.notif-tab').forEach(function(b) { b.classList.remove('active'); });
+  if (btn) btn.classList.add('active');
+  renderNotifList();
+  updateNotifBadge();
+}
+
+function renderNotifList() {
+  var list = document.getElementById('notif-list');
+  if (!list) return;
+  
+  var items = currentNotifTab === 'investments' ? notifInvestments : notifActivities;
+  
+  if (items.length === 0) {
+    list.innerHTML = '<div style="padding:2rem;text-align:center;color:var(--muted);">Žiadne notifikácie</div>';
+    return;
+  }
+  
+  list.innerHTML = items.map(function(n) {
+    return '<div class="notif-item">' +
+      '<div class="notif-item-title">' + n.title + '</div>' +
+      '<div class="notif-item-time">' + n.time + '</div>' +
+    '</div>';
+  }).join('');
+}
+
+function openNotifPanel() {
+  renderNotifList();
+  document.getElementById('notif-panel').classList.add('open');
+  document.getElementById('notif-scrim').classList.add('open');
+}
+
+function closeNotifPanel() {
+  document.getElementById('notif-panel').classList.remove('open');
+  document.getElementById('notif-scrim').classList.remove('open');
+}
+
+function updateNotifBadge() {
+  var badge = document.getElementById('notif-badge');
+  if (badge) {
+    var total = notifInvestments.length + notifActivities.length;
+    badge.textContent = total || '';
+    badge.style.display = total > 0 ? 'flex' : 'none';
+  }
+}
+
+function addInvestmentNotification(title) {
+  notifInvestments.unshift({
+    id: Date.now(),
+    title: title,
+    time: 'Práve teraz',
+    read: false
+  });
+  if (notifInvestments.length > 20) notifInvestments = notifInvestments.slice(0, 20);
+  updateNotifBadge();
+}
+
+function addActivityNotification(title) {
+  notifActivities.unshift({
+    id: Date.now(),
+    title: title,
+    time: 'Práve teraz',
+    read: false
+  });
+  if (notifActivities.length > 20) notifActivities = notifActivities.slice(0, 20);
+  updateNotifBadge();
+}
+
+// ============================================
+// MEXC GOLD
+// ============================================
+async function fetchMEXCGoldPrice() {
+  try {
+    const priceRes = await fetch('https://api.mexc.com/api/v3/ticker/price?symbol=XAUUSDT');
+    if (!priceRes.ok) throw new Error('MEXC API nedostupné');
+    const priceData = await priceRes.json();
+    if (priceData?.price) {
+      const price = parseFloat(priceData.price);
+      livePrices.XAU = price;
+      
+      const priceEl = document.getElementById('mexc-gold-price');
+      if (priceEl) priceEl.innerHTML = `$ ${price.toLocaleString('sk-SK', {minimumFractionDigits: 2})}`;
+      
+      const cardPrice = document.getElementById('price-xau');
+      if (cardPrice) cardPrice.textContent = '$ ' + Math.round(price).toLocaleString('sk-SK');
+      
+      try {
+        const changeRes = await fetch('https://api.mexc.com/api/v3/ticker/24hr?symbol=XAUUSDT');
+        const changeData = await changeRes.json();
+        if (changeData?.priceChangePercent) {
+          const change = parseFloat(changeData.priceChangePercent);
+          const changeEl = document.getElementById('mexc-gold-change');
+          if (changeEl) {
+            changeEl.innerHTML = `<span class="buy-card-change ${change >= 0 ? 'pos' : 'neg'}">${change >= 0 ? '+' : ''}${change.toFixed(2)}%</span>`;
+          }
+          const cardChange = document.getElementById('change-xau');
+          if (cardChange) {
+            cardChange.textContent = (change >= 0 ? '+' : '') + change.toFixed(1) + '%';
+            cardChange.className = 'buy-card-change ' + (change >= 0 ? 'pos' : 'neg');
+          }
+        }
+      } catch(e) {}
+      
+      const now = new Date();
+      const updatedEl = document.getElementById('mexc-gold-updated');
+      if (updatedEl) updatedEl.innerHTML = now.toLocaleTimeString('sk-SK');
+    }
+  } catch(e) {
+    console.warn('MEXC gold:', e.message);
+    // Fallback – použijeme livePrices.XAU
+    const priceEl = document.getElementById('mexc-gold-price');
+    if (priceEl && livePrices.XAU) {
+      priceEl.innerHTML = `$ ${livePrices.XAU.toLocaleString('sk-SK', {minimumFractionDigits: 2})}`;
+    }
+    const cardPrice = document.getElementById('price-xau');
+    if (cardPrice && livePrices.XAU) {
+      cardPrice.textContent = '$ ' + Math.round(livePrices.XAU).toLocaleString('sk-SK');
+    }
+  }
+}
+
+// ============================================
+// HISTORICAL DATA & CHARTS
+// ============================================
+async function fetchHistoricalData(symbol, days = 30) {
+  try {
+    let binanceSymbol = '';
+    if (symbol === 'BTC') binanceSymbol = 'BTCUSDT';
+    else if (symbol === 'ETH') binanceSymbol = 'ETHUSDT';
+    else if (symbol === 'XAU') binanceSymbol = 'XAUUSDT';
+    else if (symbol === 'XAG') binanceSymbol = 'XAGUSDT';
+    else return [];
+    const endTime = Date.now();
+    const startTime = endTime - (days * 24 * 60 * 60 * 1000);
+    const url = `https://api.binance.com/api/v3/klines?symbol=${binanceSymbol}&interval=1d&startTime=${startTime}&endTime=${endTime}&limit=${days}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('Binance API nedostupné');
+    const data = await res.json();
+    if (data && data.length) return data.map(k => parseFloat(k[4]));
+    throw new Error('Prázdne dáta');
+  } catch(e) {
+    const basePrice = livePrices[symbol] || 100;
+    const fakeData = [];
+    for (let i = days - 1; i >= 0; i--) fakeData.push(basePrice * (1 + (Math.sin(i / 5) * 0.05) + (Math.random() * 0.02 - 0.01)));
+    return fakeData;
+  }
+}
+
+async function loadAllHistoricalData() {
+  const symbols = ['BTC', 'ETH', 'XAU', 'XAG'];
+  for (const sym of symbols) {
+    historicalData[sym] = await fetchHistoricalData(sym, 30);
+    if (historicalData[sym].length === 0) {
+      const basePrice = livePrices[sym] || (sym === 'BTC' ? 87200 : sym === 'ETH' ? 1730 : sym === 'XAU' ? 2950 : 34);
+      for (let i = 29; i >= 0; i--) historicalData[sym].push(basePrice * (1 + (Math.sin(i / 5) * 0.05) + (Math.random() * 0.02 - 0.01)));
+    }
+  }
+  renderMiniCharts();
+}
+
+function renderMiniCharts() {
+  ['BTC', 'ETH', 'XAU', 'XAG'].forEach(sym => {
+    const canvas = document.getElementById(`mini-chart-${sym}`);
+    if (!canvas || !historicalData[sym] || historicalData[sym].length === 0) return;
+    const data = historicalData[sym];
+    const firstPrice = data[0];
+    const lastPrice = data[data.length - 1];
+    const change = ((lastPrice - firstPrice) / firstPrice) * 100;
+    const lineColor = change >= 0 ? '#2ecc8f' : '#e05a5a';
+    const fillColor = change >= 0 ? 'rgba(46,204,143,0.1)' : 'rgba(224,90,90,0.08)';
+    if (miniCharts[sym]) miniCharts[sym].destroy();
+    miniCharts[sym] = new Chart(canvas, {
+      type: 'line',
+      data: { labels: data.map((_, i) => `${30 - i}d`), datasets: [{ data: data, borderColor: lineColor, backgroundColor: fillColor, borderWidth: 2, fill: true, pointRadius: 0, tension: 0.3 }] },
+      options: { responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { display: false }, y: { display: false } } }
+    });
+  });
+}
+
+// ============================================
+// LIVE PRICES
+// ============================================
+async function fetchLivePrices() {
+  // BTC a ETH z Binance
+  try {
+    var btcRes = await fetch('https://api.binance.com/api/v3/ticker/24hr?symbol=BTCUSDT');
+    var btc = await btcRes.json();
+    livePrices.BTC = parseFloat(btc.lastPrice);
+    priceChanges.BTC = parseFloat(btc.priceChangePercent);
+  } catch(e) {}
+  
+  try {
+    var ethRes = await fetch('https://api.binance.com/api/v3/ticker/24hr?symbol=ETHUSDT');
+    var eth = await ethRes.json();
+    livePrices.ETH = parseFloat(eth.lastPrice);
+    priceChanges.ETH = parseFloat(eth.priceChangePercent);
+  } catch(e) {}
+  
+  // Zlato - MEXC API nemusí fungovať, použijeme statickú hodnotu ak zlyhá
+  try {
+    var goldRes = await fetch('https://api.mexc.com/api/v3/ticker/price?symbol=XAUTUSDT');
+    var gold = await goldRes.json();
+    if (gold && gold.price) livePrices.XAU = parseFloat(gold.price);
+  } catch(e) {
+    // Fallback: približná cena zlata
+    if (!livePrices.XAU || livePrices.XAU < 100) livePrices.XAU = 3050;
+  }
+  
+  // Striebro
+  try {
+    var silverRes = await fetch('https://api.mexc.com/api/v3/ticker/price?symbol=XAGUSDT');
+    var silver = await silverRes.json();
+    if (silver && silver.price) livePrices.XAG = parseFloat(silver.price);
+  } catch(e) {
+    if (!livePrices.XAG || livePrices.XAG < 10) livePrices.XAG = 34;
+  }
+  
+  updateBuyPrices();
+}
+
+function updateBuyPrices() {
+  const assets = [
+    { id: 'btc', sym: 'BTC' },
+    { id: 'eth', sym: 'ETH' },
+    { id: 'xau', sym: 'XAU' },
+    { id: 'xag', sym: 'XAG' }
+  ];
+  
+  assets.forEach(a => {
+    const priceEl = document.getElementById('price-' + a.id);
+    if (priceEl && livePrices[a.sym]) {
+      // Použijeme formátovač pre aktuálnu menu
+      priceEl.textContent = formatPrice(livePrices[a.sym]);
+    }
+    
+    // Zmena farby (pos/neg)
+    const changeEl = document.getElementById('change-' + a.id);
+    if (changeEl) {
+      const change = priceChanges[a.sym] || (Math.random() * 6 - 2);
+      var sign = change >= 0 ? '+' : '';
+      changeEl.textContent = sign + change.toFixed(2) + '%';
+      changeEl.className = 'bt-change ' + (change >= 0 ? 'pos' : 'neg');
+    }
+  });
+}
+
+// ============================================
+// BUY ASSETS
+// ============================================
+function renderBuyAssets() {
+  const container = document.getElementById('buy-assets-list');
+  if (!container) return;
+  
+  const assets = [
+    { id: 'btc', sym: 'BTC', name: 'BITCOIN', icon: '₿', tv: 'BINANCE:BTCUSDT' },
+    { id: 'eth', sym: 'ETH', name: 'ETHEREUM', icon: 'Ξ', tv: 'BINANCE:ETHUSDT' },
+    { id: 'xau', sym: 'XAU', name: 'ZLATO', icon: '🥇', tv: 'OANDA:XAUUSD' },
+    { id: 'xag', sym: 'XAG', name: 'STRIEBRO', icon: '🥈', tv: 'OANDA:XAGUSD' }
+  ];
+  
+  container.innerHTML = assets.map(a => `
+    <div class="buy-terminal-card">
+      <div class="bt-header">
+        <span class="bt-icon">${a.icon}</span>
+        <div class="bt-title">${a.name} <span class="bt-symbol">${a.sym}</span></div>
+      </div>
+      
+      <div class="bt-price-row">
+        <div class="bt-price" id="price-${a.id}">—</div>
+        <div class="bt-change pos" id="change-${a.id}">—</div>
+      </div>
+      
+      <canvas class="mini-chart" id="mini-chart-${a.sym}" onclick="openFullChart('${a.sym}','${a.name}','${a.tv}')" style="height:50px; margin:4px 0 0 0;"></canvas>
+      
+      <div class="bt-input-row">
+        <span class="bt-input-label">${CURRENCIES[currentCurrency].symbol}</span>
+        <input class="bt-input" type="number" id="${a.id}-in" value="0" oninput="recalcBuy()" placeholder="0">
+      </div>
+      
+      <div class="bt-quick-btns">
+        <div class="bt-quick-btn" onclick="setBuyAmount('${a.id}', 50)">+50</div>
+        <div class="bt-quick-btn" onclick="setBuyAmount('${a.id}', 100)">+100</div>
+        <div class="bt-quick-btn" onclick="setBuyAmount('${a.id}', 250)">+250</div>
+        <div class="bt-quick-btn" onclick="setBuyAmount('${a.id}', 500)">+500</div>
+        <div class="bt-quick-btn" onclick="setBuyAmount('${a.id}', 1000)">+1000</div>
+      </div>
+      
+      <div class="bt-result-row">
+        <span class="bt-result-label">Dostaneš</span>
+        <span class="bt-result-value" id="${a.id}-sub">0 ${a.sym}</span>
+      </div>
+    </div>
+  `).join('');
+  
+  renderMiniCharts();
+  updateBuyPrices();
+  renderWatchlist();
+  renderBuyAlerts();
+}
+
+function setBuyAmount(assetId, amount) {
+  var input = document.getElementById(assetId + '-in');
+  if (input) {
+    // Ak už je tam hodnota, pripočítame, inak nastavíme
+    var currentVal = parseFloat(input.value) || 0;
+    input.value = currentVal + amount;
+    recalcBuy();
+  }
+}
+
+function recalcBuy() {
+  let total = 0, html = '';
+  const items = [
+    { id: 'btc', sym: 'BTC', name: 'Bitcoin' },
+    { id: 'eth', sym: 'ETH', name: 'Ethereum' },
+    { id: 'xau', sym: 'XAU', name: 'Zlato' },
+    { id: 'xag', sym: 'XAG', name: 'Striebro' }
+  ];
+  
+  const rate = exchangeRates[currentCurrency] || 1;
+  
+  items.forEach(item => {
+    const input = document.getElementById(item.id + '-in');
+    const sub = document.getElementById(item.id + '-sub');
+    const val = parseFloat(input?.value) || 0; // Hodnota v zvolenej mene
+    
+    // Konvertujeme vstup na EUR (lebo livePrices je v EUR)
+    const valEur = val / rate;
+    
+    if (sub && livePrices[item.sym]) {
+      const amount = valEur / livePrices[item.sym];
+      var decimals = item.sym === 'XAG' ? 2 : item.sym === 'XAU' ? 4 : 6;
+      sub.textContent = val > 0 ? amount.toFixed(decimals) + ' ' + item.sym : '0 ' + item.sym;
+    }
+    
+    if (val > 0) {
+      total += valEur;
+      html += `<div class="summary-row"><span>${item.name}</span><span>${formatPrice(valEur)}</span></div>`;
+    }
+  });
+  
+  html += `<div class="summary-row summary-total"><span>Celkom</span><span>${formatPrice(total)}</span></div>`;
+  document.getElementById('buy-summary').innerHTML = html;
+}
+
+function openBuyModal() {
+  const rows = document.getElementById('buy-summary')?.innerHTML;
+  document.getElementById('modal-rows').innerHTML = rows ? rows.replace(/summary-row/g, 'modal-row').replace(/summary-total/g, '') : '<div style="text-align:center;color:var(--muted);">Zadaj sumu</div>';
+  document.getElementById('modal-overlay').classList.add('open');
+}
+function closeBuyModal(e) {
+  if (!e || e.target === document.getElementById('modal-overlay')) {
+    document.getElementById('modal-overlay').classList.remove('open');
+  }
+}
+function doConfirm() { closeBuyModal(); showToast('Nákup odoslaný'); }
+
+// ============================================
+// PORTFOLIO
+// ============================================
+async function loadPortfolioData() {
+  if (!_sb) {
+    console.warn('Supabase nie je dostupný, používam simulované portfólio');
+    mexcBalances = [
+      { symbol: 'BTC', amount: 0.025, value_eur: 2180, current_price: 87200 },
+      { symbol: 'ETH', amount: 0.5, value_eur: 865, current_price: 1730 },
+      { symbol: 'XAU', amount: 0.01, value_eur: 950, current_price: 2950 }
+    ];
+    renderPortfolioTable();
+    renderPortfolioHistoryChart();
+    renderHomePortfolio();
+    recalcTotal();
+    return;
+  }
+
+  try {
+    const { data: { session }, error } = await _sb.auth.getSession();
+    if (error || !session) {
+      console.warn('Nie je platné prihlásenie, používam simulované portfólio');
+      mexcBalances = [
+        { symbol: 'BTC', amount: 0.025, value_eur: 2180, current_price: 87200 },
+        { symbol: 'ETH', amount: 0.5, value_eur: 865, current_price: 1730 },
+        { symbol: 'XAU', amount: 0.01, value_eur: 950, current_price: 2950 }
+      ];
+      renderPortfolioTable();
+      renderPortfolioHistoryChart();
+      renderHomePortfolio();
+      recalcTotal();
+      return;
+    }
+
+    const res = await fetch(EDGE_FN_URL, {
+      headers: { 'Authorization': 'Bearer ' + session.access_token }
+    });
+    if (!res.ok) throw new Error('Edge function nedostupná');
+    const data = await res.json();
+    if (data.balances) {
+      mexcBalances = data.balances.filter(b => b.total > 0.001).map(b => {
+        let symbol = b.symbol;
+        if (symbol.endsWith('ON')) symbol = symbol.slice(0, -2);
+        if (symbol.endsWith('C')) symbol = symbol.slice(0, -1);
+        return { symbol, amount: b.total, value_eur: b.value_eur || 0, current_price: b.price_eur || 0 };
+      });
+    }
+  } catch(e) { console.warn('MEXC API error:', e.message); }
+  renderPortfolioTable();
+  renderPortfolioHistoryChart();
+  renderHomePortfolio();
+  recalcTotal();
+}
+
+function renderPortfolioTable() {
+  const tbody = document.getElementById('portfolio-table-body');
+  if (!tbody) return;
+  if (mexcBalances.length === 0) { tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:2rem;">Žiadne aktíva</td></tr>'; return; }
+  tbody.innerHTML = mexcBalances.map(a => `<tr><td>${a.symbol}</td><td>${a.amount.toFixed(6)}</td><td>€ ${Math.round(a.current_price).toLocaleString('sk-SK')}</td><td>€ ${Math.round(a.value_eur).toLocaleString('sk-SK')}</td><td>—</td><td>—</td><td>—</td></tr>`).join('');
+}
+
+function renderPortfolioHistoryChart() {
+  const totalValue = mexcBalances.reduce((s, b) => s + (b.value_eur || 0), 0);
+  const historyData = []; for (let i = 29; i >= 0; i--) historyData.push(totalValue * (1 + (Math.sin(i / 5) * 0.05) + (Math.random() * 0.02 - 0.01)));
+  const ctx = document.getElementById('portfolioHistoryChart')?.getContext('2d');
+  if (ctx) { if (window.historyChart) window.historyChart.destroy(); window.historyChart = new Chart(ctx, { type: 'line', data: { labels: Array.from({length:30}, (_,i) => `${30-i} dní`), datasets: [{ data: historyData, borderColor: '#2ecc8f', backgroundColor: 'rgba(46,204,143,0.1)', fill: true, tension: 0.4, pointRadius: 0, borderWidth: 2 }] }, options: { responsive: true, maintainAspectRatio: true, plugins: { legend: { display: false } }, scales: { x: { ticks: { color: '#7a7a8a', maxRotation: 45, autoSkip: true, maxTicksLimit: 6 } }, y: { ticks: { color: '#7a7a8a' } } } } }); }
+}
+
+function exportPortfolioCSV() {
+  if (mexcBalances.length === 0) { showError('Nie sú dáta na export'); return; }
+  const rows = mexcBalances.map(a => [a.symbol, a.amount.toFixed(6), a.current_price.toFixed(2), a.value_eur.toFixed(2)]);
+  const totalValue = mexcBalances.reduce((s, a) => s + a.value_eur, 0);
+  rows.push(['','','',''], ['CELKOM','','',totalValue.toFixed(2)]);
+  const csvContent = [['Aktívum','Množstvo','Cena (€)','Hodnota (€)'], ...rows].map(r => r.join(';')).join('\n');
+  const blob = new Blob(["\uFEFF" + csvContent], { type: 'text/csv;charset=utf-8;' });
+  const link = document.createElement('a'); link.href = URL.createObjectURL(blob); link.download = `portfolio_${new Date().toISOString().slice(0,10)}.csv`;
+  document.body.appendChild(link); link.click(); document.body.removeChild(link);
+  showToast('Portfólio exportované');
+}
+
+function refreshPortfolio() { loadPortfolioData(); showToast('Portfólio obnovené'); }
+
+function renderHomePortfolio() {
+  const c = document.getElementById('home-portfolio-list');
+  if (!c) return;
+  const top = mexcBalances.slice(0, 4);
+  if (top.length === 0) { c.innerHTML = '<div style="padding:1rem;text-align:center;">Žiadne aktíva</div>'; return; }
+  c.innerHTML = top.map(a => `<div class="subsection-item"><div class="subsection-icon">${a.symbol.substring(0,4)}</div><div><div class="subsection-name">${a.symbol}</div><div class="subsection-detail">${a.amount.toFixed(6)}</div></div><div class="subsection-right"><div class="subsection-amount">€ ${Math.round(a.value_eur).toLocaleString('sk-SK')}</div></div></div>`).join('');
+}
+
+function recalcTotal() {
+  var mexcTotal = mexcBalances.reduce((s, b) => s + (b.value_eur || 0), 0);
+  var total = mexcTotal + usdtEarnAmount;
+  
+  var totalEl = document.getElementById('total-value');
+  var cryptoEl = document.getElementById('metric-crypto');
+  var earnEl = document.getElementById('metric-earn');
+  
+  if (totalEl) totalEl.innerHTML = formatPrice(total);
+  if (cryptoEl) cryptoEl.innerHTML = '€ ' + Math.round(mexcTotal).toLocaleString('sk-SK');
+  if (earnEl) earnEl.innerHTML = '€ ' + Math.round(usdtEarnAmount).toLocaleString('sk-SK');
+}
+
+// ============================================
+// INVOICES
+// ============================================
+function loadInvoices() {
+  const saved = (() => { try { return JSON.parse(localStorage.getItem('vault_invoices')); } catch { return null; } })();
+  invoices = saved || [
+    { id: 1, name: "Orange mobil", amount: 10.00, dueDate: "2026-04-14", paid: false },
+    { id: 2, name: "SPP elektrická energia", amount: 54.50, dueDate: "2026-04-30", paid: false },
+    { id: 3, name: "Slovak Telekom internet", amount: 22.99, dueDate: "2026-05-05", paid: false }
+  ];
+  if (!saved) localStorage.setItem('vault_invoices', JSON.stringify(invoices));
+  renderHomeInvoices(); renderAllInvoices();
+}
+
+function renderHomeInvoices() {
+  const c = document.getElementById('home-invoices-list');
+  if (!c) return;
+  const unpaid = invoices.filter(i => !i.paid).slice(0, 3);
+  if (unpaid.length === 0) { c.innerHTML = '<div style="padding:0.8rem;text-align:center;color:var(--green);">✅ Žiadne nezaplatené faktúry</div>'; return; }
+  c.innerHTML = unpaid.map(inv => `<div class="subsection-item"><div class="subsection-icon" style="background:rgba(240,160,48,0.12);color:var(--amber);">📄</div><div><div class="subsection-name">${inv.name}</div><div class="subsection-detail">Splatná: ${new Date(inv.dueDate).toLocaleDateString('sk-SK')}</div></div><div class="subsection-right"><div class="subsection-amount">€ ${inv.amount.toFixed(2)}</div><span class="invoice-badge">Čaká</span></div></div>`).join('');
+}
+
+function renderAllInvoices() {
+  const c = document.getElementById('invoices-full-list');
+  if (!c) return;
+  if (invoices.length === 0) { c.innerHTML = '<div style="padding:2rem;text-align:center;">📭 Žiadne faktúry</div>'; return; }
+  c.innerHTML = invoices.map(inv => `<div class="invoice-card"><div class="invoice-row"><div class="invoice-icon">📄</div><div class="invoice-info"><div class="invoice-name">${inv.name}</div><div class="invoice-meta">Splatná: ${new Date(inv.dueDate).toLocaleDateString('sk-SK')}</div></div><div class="invoice-amount">€ ${inv.amount.toFixed(2)}</div>${!inv.paid ? `<button class="btn-ghost" style="padding:4px 12px;" onclick="payInvoice(${inv.id})">Zaplatiť</button>` : `<span style="color:var(--green);">✓ Zaplatené</span>`}</div></div>`).join('');
+}
+
+function payInvoice(id) {
+  const inv = invoices.find(i => i.id === id);
+  if (inv) { inv.paid = true; localStorage.setItem('vault_invoices', JSON.stringify(invoices)); renderHomeInvoices(); renderAllInvoices(); showToast(`Faktúra ${inv.name} zaplatená`); }
+}
+
+function testInvoiceNotification() {
+  const newId = Date.now();
+  invoices.push({ id: newId, name: "Telekom.sk - mobil", amount: 45.00, dueDate: new Date(Date.now() + 14*86400000).toISOString().split('T')[0], paid: false });
+  localStorage.setItem('vault_invoices', JSON.stringify(invoices));
+  renderHomeInvoices(); renderAllInvoices();
+   addActivityNotification('📧 Nová faktúra: Telekom.sk - mobil €45.00');
+  updateNotifBadge();
+  showToast('📧 Nová faktúra: Telekom.sk - mobil €45.00');
+}
+
+// ============================================
+// NÁKLADY (COSTS)
+// ============================================
+let costs = (() => {
+  try {
+    var parsed = JSON.parse(localStorage.getItem('vault_costs'));
+    return Array.isArray(parsed) ? parsed : [];
+  } catch(e) { return []; }
+})();
+
+let costsFilter = 'all';
+
+const COST_CATEGORIES = {
+  housing: { label: '🏠 Bývanie', color: '#4f8eff' },
+  food: { label: '🍔 Jedlo', color: '#2ecc8f' },
+  transport: { label: '🚗 Doprava', color: '#f0a030' },
+  fun: { label: '🎬 Zábava', color: '#7b6fff' },
+  other: { label: '📦 Ostatné', color: '#7a7a8a' }
+};
+
+function saveCosts() {
+  localStorage.setItem('vault_costs', JSON.stringify(costs));
+}
+
+function openAddCost() {
+  document.getElementById('add-cost-modal').style.display = 'block';
+}
+
+function closeAddCost() {
+  document.getElementById('add-cost-modal').style.display = 'none';
+  document.getElementById('cost-name').value = '';
+  document.getElementById('cost-amount').value = '';
+}
+
+function saveNewCost() {
+  var name = document.getElementById('cost-name').value.trim();
+  var amount = parseFloat(document.getElementById('cost-amount').value);
+  var category = document.getElementById('cost-category').value;
+  if (!name || isNaN(amount) || amount <= 0) {
+    showToast('Vyplň popis a sumu', true);
+    return;
+  }
+  costs.unshift({
